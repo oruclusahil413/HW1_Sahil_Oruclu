@@ -20,3 +20,51 @@ def _sample_next_token(logits: torch.Tensor, temperature: float, top_k: int | No
         return int(sorted_idx.gather(-1, chosen).item())
     chosen = torch.multinomial(probs, num_samples=1, generator=gen)
     return int(chosen.item())
+
+
+@torch.no_grad()
+def generate(
+    model,
+    prompt_ids: list[int],
+    max_new_tokens: int,
+    temperature: float = 1.0,
+    top_k: int | None = None,
+    top_p: float | None = None,
+    use_cache: bool = True,
+    seed: int | None = None,
+) -> list[int]:
+    if len(prompt_ids) + max_new_tokens > model.config.block_size:
+        raise ValueError("Total sequence length exceeds model block_size")
+    if max_new_tokens <= 0:
+        return list(prompt_ids)
+    if not prompt_ids:
+        raise ValueError("prompt_ids cannot be empty")
+    device = next(model.parameters()).device
+    gen = None
+    if seed is not None:
+        gen = torch.Generator(device=device)
+        gen.manual_seed(seed)
+    was_training = model.training
+    model.eval()
+    tokens = list(prompt_ids)
+    try:
+        if use_cache:
+            idx = torch.tensor([tokens], dtype=torch.long, device=device)
+            logits, _, past_kv = model(idx, use_cache=True)
+            next_tok = _sample_next_token(logits[:, -1, :], temperature, top_k, top_p, gen)
+            tokens.append(next_tok)
+            for _ in range(max_new_tokens - 1):
+                idx = torch.tensor([[next_tok]], dtype=torch.long, device=device)
+                logits, _, past_kv = model(idx, past_kv=past_kv, use_cache=True)
+                next_tok = _sample_next_token(logits[:, -1, :], temperature, top_k, top_p, gen)
+                tokens.append(next_tok)
+        else:
+            for _ in range(max_new_tokens):
+                idx = torch.tensor([tokens], dtype=torch.long, device=device)
+                logits, _ = model(idx)
+                next_tok = _sample_next_token(logits[:, -1, :], temperature, top_k, top_p, gen)
+                tokens.append(next_tok)
+    finally:
+        if was_training:
+            model.train()
+    return tokens
